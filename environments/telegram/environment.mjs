@@ -46,6 +46,24 @@ function createInstance(ctx) {
   const maxMessageBytes = clampInt(settings.max_message_bytes, 1024, 32768, 8192);
 
   let stopped = false;
+  // Flood control, mirroring Telegram's own documented limits.
+  //
+  // This matters more than it looks: a 429 is a penalty on the whole bot token, not
+  // on the one chat, so a bot that ignores one and keeps calling extends the penalty
+  // for every conversation. https://core.telegram.org/bots/faq#my-bot-is-hitting-limits-how-do-i-avoid-this
+  //
+  //   - no more than ~30 messages per second overall
+  //   - no more than 20 messages per minute into the same group
+  //   - a single chat gets one message per second
+  //
+  // The gate below serialises every outbound call behind one queue, so those limits
+  // hold no matter how many chats a turn is answering.
+  let floodUntil = 0;
+  let outbound = Promise.resolve();
+  const lastSendPerChat = new Map();
+  const GROUP_WINDOW_MS = 60000;
+  const GROUP_LIMIT = 20;
+  const groupSends = new Map();
   let running = null;
   // The username is needed to decide whether a group message mentions the bot.
   // Fetched lazily so a transient network failure at startup does not silently
@@ -54,7 +72,72 @@ function createInstance(ctx) {
   // offset is the next update_id to ask for. Everything below it has been seen.
   let offset = 0;
 
+  /**
+   * Runs one outbound call through the flood gate.
+   *
+   * getUpdates is exempt: it is a long poll, not an outbound message, and queuing it
+   * behind sends would stall ingestion for as long as a conversation is busy.
+   */
+  function gated(method, payload, run) {
+    if (method === "getUpdates" || method === "getMe") return run();
+    const task = outbound.then(async () => {
+      await waitForFlood();
+      await paceChat(method, payload);
+      try {
+        return await run();
+      } catch (cause) {
+        // Honour retry_after exactly. Adding our own padding would be harmless, but
+        // retrying even one second early extends the penalty, so the value is used as
+        // a floor rather than a hint.
+        if (cause.retryAfter > 0) {
+          floodUntil = Math.max(floodUntil, Date.now() + cause.retryAfter * 1000);
+          log(`flood control: pausing all sends for ${cause.retryAfter}s`, "warn");
+        }
+        throw cause;
+      }
+    });
+    // The chain must not break on a rejection, or one failed send would stop every
+    // later one from ever running.
+    outbound = task.catch(() => {});
+    return task;
+  }
+
+  async function waitForFlood() {
+    const wait = floodUntil - Date.now();
+    if (wait > 0) await sleep(wait);
+  }
+
+  /** Enforces one message per second per chat, and 20 per minute per group. */
+  async function paceChat(method, payload) {
+    if (!["sendMessage", "editMessageText", "setMessageReaction", "sendChatAction"].includes(method)) return;
+    const chatID = String(payload?.chat_id ?? "");
+    if (!chatID) return;
+    const now = Date.now();
+    const last = lastSendPerChat.get(chatID) ?? 0;
+    if (now - last < 1000) await sleep(1000 - (now - last));
+    lastSendPerChat.set(chatID, Date.now());
+    // A group is any negative chat id. The per-minute window is tracked as a list of
+    // recent send times, which is exact enough at 20 entries and needs no timer.
+    if (chatID.startsWith("-")) {
+      const recent = (groupSends.get(chatID) ?? []).filter((t) => Date.now() - t < GROUP_WINDOW_MS);
+      if (recent.length >= GROUP_LIMIT) {
+        const wait = GROUP_WINDOW_MS - (Date.now() - recent[0]);
+        log(`pacing group ${chatID}: ${GROUP_LIMIT} messages this minute, waiting ${Math.ceil(wait / 1000)}s`, "warn");
+        await sleep(wait);
+      }
+      recent.push(Date.now());
+      groupSends.set(chatID, recent);
+      // Keep the map from growing without bound across many groups.
+      if (groupSends.size > 512) groupSends.delete(groupSends.keys().next().value);
+    }
+    if (lastSendPerChat.size > 1024) lastSendPerChat.delete(lastSendPerChat.keys().next().value);
+  }
+
   async function api(method, payload) {
+    return gated(method, payload, () => rawApi(method, payload));
+  }
+
+  async function rawApi(method, payload) {
     if (!token) throw new Error("bot_token is not configured");
     const response = await fetch(`${API}/bot${token}/${method}`, {
       method: "POST",

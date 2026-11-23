@@ -113,8 +113,11 @@ function createInstance(ctx) {
         // to whatever the payload names — a pull request, a ticket, a channel.
         reply_to: {
           channel: "webhook",
-          reference: eventID,
           conversation: String(payload.reply_to ?? payload.channel ?? ""),
+          // reply_key is upstream's own identifier for the thing being answered.
+          // "reference" was used here before and silently dropped, because Sun only
+          // knows the fields Route declares.
+          reply_key: eventID,
         },
       });
       return { handled: true, status: 202 };
