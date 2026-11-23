@@ -1,0 +1,46 @@
+{
+  "name": "telegram",
+  "version": "1.0.0",
+  "display_name": "Telegram",
+  "description": "Talks to a bot's Telegram chats. Messages arrive as events and the bot's answer goes back to the chat it came from; tools let it send, reply, react and show a typing indicator.",
+  "entry": "environment.mjs",
+  "protocol": 1,
+  "capabilities": ["deliver", "tools"],
+  "settings": [
+    {
+      "key": "bot_token",
+      "type": "string",
+      "sensitive": true,
+      "required": true,
+      "title": "Bot token",
+      "description": "From @BotFather. Enter env:NAME to read it from Sun's environment instead of storing it."
+    },
+    {
+      "key": "allowed_chats",
+      "type": "string_list",
+      "title": "Answer only these chats",
+      "description": "Chat ids that may talk to this bot. Leave empty to accept every chat that starts a conversation; add ids to restrict it."
+    },
+    {
+      "key": "require_mention",
+      "type": "bool",
+      "title": "Require an @mention in groups",
+      "description": "In a group, ignore messages that do not mention the bot. Direct messages are always answered.",
+      "default": true
+    },
+    {
+      "key": "catch_up",
+      "type": "bool",
+      "title": "Process messages that arrived while stopped",
+      "description": "On startup, fetch messages received while Sun was down. Only the most recent are processed, so a long outage does not replay a flood.",
+      "default": true
+    },
+    {
+      "key": "max_message_bytes",
+      "type": "int",
+      "title": "Longest inbound message",
+      "description": "Longer messages are truncated with an explicit marker rather than dropped.",
+      "default": 8192
+    }
+  ]
+}
