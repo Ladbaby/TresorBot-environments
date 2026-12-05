@@ -9,7 +9,8 @@
   },
   "scripts": {
     "pack": "node pack.mjs",
-    "test": "node test/conformance.mjs && node test/manifest.test.mjs"
+    "test": "node test/conformance.mjs && node test/manifest.test.mjs",
+    "release": "node release.mjs"
   },
   "dependencies": {}
 }

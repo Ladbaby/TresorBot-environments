@@ -65,47 +65,59 @@ messages and delegation, so one operator concept covers all three.
 
 ## Installing an environment
 
-```bash
-tresorbot-sun environment install \
-  https://github.com/Ladbaby/TresorBot-environments/releases/download/v1.0.0/cron-1.0.0.json \
-  --sha256 <digest>
-```
+The easiest route is the dashboard: Sun lists the official environments on its
+**Environments** tab and installs one when you press **Install**. Sun fetches the
+list and the bundles from this repository's latest release, and checks every
+download against the digest published with it.
 
-`--sha256` is optional, as with `tresorbot-earth agent install`. Without it the
-download is not checked against anything, so install reports the digest it
-computed and marks the environment unverified.
-
-```bash
-tresorbot-sun environment list
-tresorbot-sun environment remove cron
-```
-
-Environments land in `~/.tresorbot/environments/<name>/`. Take the digest from `digests.txt`
-
-## Installing an environment
+The command line does the same job, and is the route for a local or custom
+adapter:
 
 ```bash
 tresorbot-sun environment install \
   https://github.com/Ladbaby/TresorBot-environments/releases/download/v1.0.0/cron-1.0.0.json \
   --sha256 <digest>
-```
 
-`--sha256` is optional, as with `tresorbot-earth agent install`. Without it the
-download is not checked against anything, so install reports the digest it
-computed and marks the environment unverified.
-
-```bash
 tresorbot-sun environment list
 tresorbot-sun environment remove cron
 ```
 
-Inputs land in `~/.tresorbot/environments/<name>/`. Take the digest from `digests.txt`
-on the release page, or from a source you trust: HTTPS alone does not establish
-that the bytes are the environment you meant to install.
+Here `--sha256` is optional.
 
-Removing an environment does not delete the instances that use it. Their settings and
-cursors are your data, and an instance whose environment is missing is reported as
-misconfigured rather than silently dropped; reinstalling makes it work again.
+Environments land in `~/.tresorbot/inputs/<name>/`.
+
+Removing an environment does not delete the instances that use it. Their settings
+and cursors are your data, and an instance whose environment is missing is
+reported as misconfigured rather than silently dropped; reinstalling makes it work
+again.
+
+## Publishing a release
+
+Releases are built and published from a workstation, not from CI. That keeps
+publishing free and deliberate: nothing is uploaded until you run the command and
+watch it finish.
+
+```bash
+node release.mjs v1.0.0              # run the suite, pack, publish
+node release.mjs v1.0.0 --dry-run    # everything except the upload
+node release.mjs v1.0.0 --notes "Telegram flood control"
+```
+
+`npm run release -- v1.0.0` is the same thing. The script:
+
+1. refuses a tag that already exists, so a published release is never replaced;
+2. runs `npm test` (the conformance suite talks to the real host);
+3. runs `pack.mjs` to build `dist/`;
+4. checks that **every** bundle declares the release version, and stops if one
+   does not — a release is all-or-nothing, because the dashboard reads one
+   `digests.txt`;
+5. uploads the bundles and `digests.txt` with `gh`, marked as the latest release.
+
+It needs `gh` authenticated against the repository. The upload is a handful of
+small files, so publishing costs no CI minutes.
+
+The dashboard reads `digests.txt` from the latest release and caches it for five
+minutes, so a new release appears without restarting anything.
 
 ## Configuring an environment
 
