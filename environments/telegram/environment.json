@@ -1,6 +1,6 @@
 {
   "name": "telegram",
-  "version": "1.0.0",
+  "version": "1.2.2",
   "display_name": "Telegram",
   "description": "Talks to a bot's Telegram chats. Messages arrive as events and the bot's answer goes back to the chat it came from; tools let it send, reply, react and show a typing indicator.",
   "entry": "environment.mjs",

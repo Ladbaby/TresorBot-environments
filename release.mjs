@@ -78,7 +78,7 @@ run("npm", ["test"]);
 console.log("\n== Packing bundles ==");
 run("node", ["pack.mjs"]);
 
-console.log("\n== Checking every bundle matches the release version ==");
+console.log("\n== Checking the release is self-consistent ==");
 const digestsRaw = await readFile(join(distDir, "digests.txt"), "utf8");
 const entries = digestsRaw
   .split("\n")
@@ -94,12 +94,33 @@ if (entries.length === 0) {
   fail("dist/digests.txt lists no environments");
 }
 
-const mismatched = entries.filter((entry) => entry.version !== expected);
-if (mismatched.length > 0) {
-  for (const entry of mismatched) {
-    console.error(`  ${entry.name} declares ${entry.version}, but this release is ${expected}`);
+// Adapters version independently. A change to one must not force a meaningless
+// bump of the others, and the dashboard resolves each bundle by its own version
+// from digests.txt. What must hold is that digests.txt agrees with the bundles
+// actually being uploaded -- a digest file listing a version the asset below does
+// not declare is what makes an install pick up the wrong code.
+for (const entry of entries) {
+  const asset = join(distDir, entry.asset);
+  // A bundle is {"files": {"environment.json": "<json text>", ...}}, so the
+  // manifest is one level in and still a string.
+  let manifest;
+  try {
+    const bundle = JSON.parse(await readFile(asset, "utf8"));
+    const embedded = bundle?.files?.["environment.json"];
+    manifest = JSON.parse(typeof embedded === "string" ? embedded : JSON.stringify(embedded));
+  } catch (cause) {
+    fail(`${entry.asset} is listed in digests.txt but its manifest cannot be read: ${cause.message}`);
   }
-  fail("every adapter in a release must be at the release version");
+  if (manifest.version !== entry.version) {
+    console.error(`  ${entry.asset} declares ${manifest.version}, digests.txt says ${entry.version}`);
+    fail("digests.txt does not match the bundles being released");
+  }
+  console.log(`  ${entry.name} ${entry.version}  ${entry.asset}`);
+}
+if (!entries.some((entry) => entry.version === expected)) {
+  // At least one adapter must carry the tag, or the release is not what its name
+  // says and nobody can tell what changed by looking at the tag.
+  fail(`no adapter in this release is at ${expected}`);
 }
 
 for (const entry of entries) {

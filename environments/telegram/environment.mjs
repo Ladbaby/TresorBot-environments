@@ -26,6 +26,11 @@ const POLL_TIMEOUT_SECONDS = 25;
 // poll returns immediately; a short pause keeps a broken token from spinning.
 const IDLE_PAUSE_MS = 1000;
 const MAX_BACKOFF_MS = 60000;
+// Shown on the message Sun just accepted, so the person knows it arrived.
+const RECEIPT_EMOJI = "\u{1F440}";
+// Telegram's typing action lasts about five seconds, so it is refreshed while the
+// work runs. Slower than the expiry would stutter; much faster is pointless load.
+const TYPING_REFRESH_MS = 4500;
 
 export default function createInput({ mode } = {}) {
   return { createInstance };
@@ -46,6 +51,9 @@ function createInstance(ctx) {
   const maxMessageBytes = clampInt(settings.max_message_bytes, 1024, 32768, 8192);
 
   let stopped = false;
+  // The controller for the in-flight getUpdates, so stop() can cancel it rather
+  // than leave a 25-second request open on Telegram's side.
+  let activePoll = null;
   // Flood control, mirroring Telegram's own documented limits.
   //
   // This matters more than it looks: a 429 is a penalty on the whole bot token, not
@@ -137,13 +145,16 @@ function createInstance(ctx) {
     return gated(method, payload, () => rawApi(method, payload));
   }
 
-  async function rawApi(method, payload) {
+  async function rawApi(method, payload, { signal } = {}) {
     if (!token) throw new Error("bot_token is not configured");
+    // An explicit signal (a stop cancelling its long poll) wins; otherwise the
+    // request is bounded by its own timeout.
+    const timeout = AbortSignal.timeout((POLL_TIMEOUT_SECONDS + 15) * 1000);
     const response = await fetch(`${API}/bot${token}/${method}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(payload ?? {}),
-      signal: AbortSignal.timeout((POLL_TIMEOUT_SECONDS + 15) * 1000),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
     const body = await response.json().catch(() => ({}));
     if (!body.ok) {
@@ -225,7 +236,126 @@ function createInstance(ctx) {
     return allowedChats.has(id) || (username && allowedChats.has("@" + username.toLowerCase()));
   }
 
+  // The bot a chat has selected, persisted per chat so a choice survives a restart.
+  // Telegram has no server-side per-chat state Sun could read, and the adapter owns
+  // the cursor store, so this is the natural home for it.
+  const selectedBotKey = (chatID) => `bot:${chatID}`;
+
+  async function selectedBot(chatID) {
+    return String((await cursor.get(selectedBotKey(chatID)).catch(() => "")) ?? "").trim();
+  }
+
+  async function setSelectedBot(chatID, alias) {
+    await cursor.set(selectedBotKey(chatID), String(alias ?? "")).catch(() => {});
+  }
+
+  // Commands are parsed here, not in Sun, because only the adapter knows how this
+  // channel expresses them. Sun receives a normalised "command" event and owns what
+  // the command means, so /stop behaves the same on every channel.
+  function parseCommand(text) {
+    const trimmed = String(text ?? "").trim();
+    if (!trimmed.startsWith("/")) return null;
+    // Telegram appends @botname in groups so other bots ignore the command.
+    const word = trimmed.slice(1).split(/\s+/)[0].split("@")[0].toLowerCase();
+    switch (word) {
+      case "new":
+      case "stop":
+      case "models":
+        return { name: word, rest: trimmed.slice(1 + word.length).trim() };
+      default:
+        return null;
+    }
+  }
+
+  // A command that names a bot switches this chat to it instead of being sent on.
+  async function handleSelect(text, chatID) {
+    const match = /^\/select(?:@\S+)?\s+(\S+)/i.exec(String(text ?? "").trim());
+    if (!match) return false;
+    await setSelectedBot(chatID, match[1]);
+    await api("sendMessage", {
+      chat_id: chatID,
+      text: `This chat now talks to ${match[1]}.`,
+      parse_mode: undefined,
+    }).catch((cause) => log(`could not confirm the selection: ${cause.message}`, "warn"));
+    return true;
+  }
+
+  function replyKeyboard(reply) {
+    if (!reply?.choices?.length) return undefined;
+    // One button per row: bot names are not fixed-width, and a 2-up grid misaligns
+    // as soon as one name is long.
+    return {
+      inline_keyboard: reply.choices.map((choice) => [
+        {
+          text: choice.id === reply.active ? `* ${choice.label}` : choice.label,
+          callback_data: `select:${choice.id}`.slice(0, 64),
+        },
+      ]),
+    };
+  }
+
+  async function sendReply(chatID, reply, thread) {
+    if (!reply?.text) return;
+    await api("sendMessage", {
+      chat_id: chatID,
+      text: String(reply.text).slice(0, 4000),
+      ...(thread ? { message_thread_id: Number(thread) || undefined } : {}),
+      ...(replyKeyboard(reply) ? { reply_markup: replyKeyboard(reply) } : {}),
+    }).catch((cause) => log(`could not send the command reply: ${cause.message}`, "warn"));
+  }
+
+  // A tap on a /models button. Answered with answerCallbackQuery, which is what
+  // stops Telegram showing a spinner on the button forever.
+  async function handleCallback(query) {
+    const data = String(query?.data ?? "");
+    const chatID = String(query?.message?.chat?.id ?? "");
+    if (!data.startsWith("select:") || !chatID) return;
+    const alias = data.slice("select:".length);
+    await setSelectedBot(chatID, alias);
+    await api("answerCallbackQuery", { callback_query_id: query.id, text: `Now talking to ${alias}` }).catch(() => {});
+    await api("editMessageText", {
+      chat_id: chatID,
+      message_id: query.message?.message_id,
+      text: `This chat now talks to ${alias}.`,
+    }).catch(() => {});
+  }
+
+  // One refresh timer per chat. A second message in the same chat must not start a
+  // competing timer, and clearing must stop the one that is running.
+  const typingTimers = new Map();
+
+  async function sendTyping(chatID) {
+    await api("sendChatAction", { chat_id: chatID, action: "typing" })
+      .catch((cause) => log(`typing indicator failed for ${chatID}: ${cause.message}`, "debug"));
+  }
+
+  async function startTyping(chatID) {
+    await sendTyping(chatID);
+    if (typingTimers.has(chatID)) return;
+    const timer = setInterval(() => {
+      if (stopped || !typingTimers.has(chatID)) {
+        clearInterval(timer);
+        typingTimers.delete(chatID);
+        return;
+      }
+      void sendTyping(chatID);
+    }, TYPING_REFRESH_MS);
+    // Never keep the host process alive just to show a typing indicator.
+    timer.unref?.();
+    typingTimers.set(chatID, timer);
+  }
+
+  async function stopTyping(chatID) {
+    const timer = typingTimers.get(chatID);
+    if (timer) clearInterval(timer);
+    typingTimers.delete(chatID);
+  }
+
   async function handleUpdate(update, me) {
+    if (update.callback_query) {
+      await handleCallback(update.callback_query);
+      return;
+    }
     const message = update.message ?? update.channel_post;
     if (!message) return; // Edited messages, joins, reactions: nothing to answer.
     if (message.from?.is_bot) return; // Never answer another bot, including ourselves.
@@ -253,15 +383,26 @@ function createInstance(ctx) {
       ? String(message.message_thread_id ?? "")
       : "";
 
+    // Commands are handled before anything is admitted as work.
+    if (await handleSelect(text, chatID)) return;
+
+    const command = parseCommand(text);
+    const target = await selectedBot(chatID);
+
     await emit({
       version: "ingress.v1",
       // Telegram's update_id is unique and monotonic per bot, which makes it the
       // natural deduplication key: a redelivered update carries the same one.
       event_id: `tg:${update.update_id}`,
-      kind: kind === "direct" ? "message" : "group_message",
+      // A command is an instruction to Sun, not text for a model. Sun decides what
+      // it means; this adapter only recognises the shape and normalises the name.
+      kind: command ? "command" : kind === "direct" ? "message" : "group_message",
+      // The bot this chat selected with /models, if any. Empty lets Sun fall back
+      // to the instance's own bot.
+      ...(target ? { target } : {}),
       content: {
         title: chat.title ?? senderName,
-        text,
+        text: command ? command.name : text,
       },
       origin: {
         source: "telegram",
@@ -277,6 +418,11 @@ function createInstance(ctx) {
         // Telegram needs the id of the message being answered to thread a reply.
         reply_key: String(message.message_id ?? ""),
       },
+    }).then((ack) => {
+      // Only a command carries a reply. Doing this after admission means the answer
+      // to /stop reflects what Sun actually did, not what it was about to do.
+      if (command && ack?.reply) return sendReply(chatID, ack.reply, thread);
+      return undefined;
     });
   }
 
@@ -292,16 +438,25 @@ function createInstance(ctx) {
     while (!stopped) {
       let updates;
       try {
-        updates = await api("getUpdates", {
+        activePoll = new AbortController();
+        updates = await gated("getUpdates", {
           // A finite offset asks only for unseen updates. Zero means "whatever is
           // still queued", which on a first start with catch_up off should be
           // skipped by first draining the backlog.
           offset: offset || undefined,
           timeout: POLL_TIMEOUT_SECONDS,
           allowed_updates: ["message", "channel_post"],
-        });
+        }, () => rawApi("getUpdates", {
+          offset: offset || undefined,
+          timeout: POLL_TIMEOUT_SECONDS,
+          allowed_updates: ["message", "channel_post"],
+        }, { signal: activePoll.signal }));
+        activePoll = null;
         backoff = IDLE_PAUSE_MS;
       } catch (cause) {
+        // A stop() aborted the poll on purpose, so this is a clean exit rather than
+        // a failure to retry.
+        if (stopped && (cause.name === "AbortError" || cause.name === "TimeoutError")) return;
         if (cause.fatal) {
           log(cause.message, "error");
           // A bad token is an operator problem, not a transient one. Stop rather
@@ -359,8 +514,55 @@ function createInstance(ctx) {
 
     async stop() {
       stopped = true;
-      if (running) await Promise.race([running, sleep(2000)]);
+      // A typing timer left running would keep calling the API after Sun believes
+      // this instance is gone.
+      for (const chatID of [...typingTimers.keys()]) await stopTyping(chatID);
+      if (running) {
+        // A long poll is open for up to POLL_TIMEOUT_SECONDS. Waiting only a
+        // second or two leaves it open on Telegram's side, so the next start's
+        // poller is refused with "Conflict: terminated by other getUpdates
+        // request" until the old one finally times out.
+        //
+        // Aborting cancels it locally, but Telegram only notices when its own side
+        // ends, which for an in-flight long poll means waiting out the timeout. So
+        // the abort is paired with an explicit empty long poll: asking for updates
+        // with offset=-1 and timeout=0 makes Telegram close the previous poll
+        // immediately, and this process can then confirm the old one is gone before
+        // start() opens another.
+        activePoll?.abort();
+        await Promise.race([running, sleep(2000)]);
+        await rawApi("getUpdates", { offset: -1, timeout: 0, limit: 1 }).catch(() => {});
+      }
       running = null;
+      activePoll = null;
+    },
+
+    // Shows the status of one piece of work. Best-effort in every direction: a
+    // chat that blocked the bot, a message too old to react to, or a rate limit
+    // must all be silent, because failing here says nothing about the work.
+    async signal({ route, state }) {
+      const chatID = String(route?.conversation ?? "").trim();
+      if (!chatID) return;
+      const messageID = Number(route?.reply_key ?? 0);
+
+      if (state === "working") {
+        // A receipt on the message itself: it survives the conversation scrolling
+        // and costs one call. Telegram will not react to a message older than 24h,
+        // and refuses a second reaction from the same bot, so this is best-effort.
+        if (messageID > 0) {
+          await api("setMessageReaction", {
+            chat_id: chatID,
+            message_id: messageID,
+            reaction: [{ type: "emoji", emoji: RECEIPT_EMOJI }],
+          }).catch((cause) => log(`could not react to ${messageID}: ${cause.message}`, "debug"));
+        }
+        await startTyping(chatID);
+        return;
+      }
+
+      if (state === "done") {
+        await stopTyping(chatID);
+      }
     },
 
     async deliver({ delivery_key, route, outcome, attempt }) {

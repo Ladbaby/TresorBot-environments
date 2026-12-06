@@ -1,6 +1,6 @@
 {
   "name": "@tresorbot/environments",
-  "version": "1.0.0",
+  "version": "1.2.2",
   "private": true,
   "type": "module",
   "description": "Environment adapter catalogue for TresorBot Sun",
