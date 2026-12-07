@@ -245,8 +245,12 @@ function createInstance(ctx) {
     return String((await cursor.get(selectedBotKey(chatID)).catch(() => "")) ?? "").trim();
   }
 
+  // Throws when the selection cannot be stored. Swallowing it made the bot
+  // announce "now talking to X" while still answering as the previous bot, which
+  // is the worst possible outcome: the user is told their choice took effect when
+  // it did not.
   async function setSelectedBot(chatID, alias) {
-    await cursor.set(selectedBotKey(chatID), String(alias ?? "")).catch(() => {});
+    await cursor.set(selectedBotKey(chatID), String(alias ?? ""));
   }
 
   // Commands are parsed here, not in Sun, because only the adapter knows how this
@@ -271,12 +275,16 @@ function createInstance(ctx) {
   async function handleSelect(text, chatID) {
     const match = /^\/select(?:@\S+)?\s+(\S+)/i.exec(String(text ?? "").trim());
     if (!match) return false;
-    await setSelectedBot(chatID, match[1]);
-    await api("sendMessage", {
-      chat_id: chatID,
-      text: `This chat now talks to ${match[1]}.`,
-      parse_mode: undefined,
-    }).catch((cause) => log(`could not confirm the selection: ${cause.message}`, "warn"));
+    let text2;
+    try {
+      await setSelectedBot(chatID, match[1]);
+      text2 = `This chat now talks to ${match[1]}.`;
+    } catch (cause) {
+      log(`could not store the selection: ${cause.message}`, "warn");
+      text2 = `I could not remember that choice, so this chat still talks to the previous bot.`;
+    }
+    await api("sendMessage", { chat_id: chatID, text: text2, parse_mode: undefined })
+      .catch((cause) => log(`could not confirm the selection: ${cause.message}`, "warn"));
     return true;
   }
 
@@ -309,15 +317,28 @@ function createInstance(ctx) {
   async function handleCallback(query) {
     const data = String(query?.data ?? "");
     const chatID = String(query?.message?.chat?.id ?? "");
-    if (!data.startsWith("select:") || !chatID) return;
+    // Every tap must be answered, including one this build does not understand:
+    // Telegram shows a spinner on the button until answerCallbackQuery arrives,
+    // and an unanswered tap looks like the bot is broken.
+    if (!data.startsWith("select:") || !chatID) {
+      await api("answerCallbackQuery", { callback_query_id: query.id }).catch(() => {});
+      return;
+    }
     const alias = data.slice("select:".length);
-    await setSelectedBot(chatID, alias);
-    await api("answerCallbackQuery", { callback_query_id: query.id, text: `Now talking to ${alias}` }).catch(() => {});
+    let notice;
+    try {
+      await setSelectedBot(chatID, alias);
+      notice = `This chat now talks to ${alias}.`;
+    } catch (cause) {
+      log(`could not store the selection: ${cause.message}`, "warn");
+      notice = "I could not remember that choice, so this chat still talks to the previous bot.";
+    }
+    await api("answerCallbackQuery", { callback_query_id: query.id, text: notice }).catch(() => {});
     await api("editMessageText", {
       chat_id: chatID,
       message_id: query.message?.message_id,
-      text: `This chat now talks to ${alias}.`,
-    }).catch(() => {});
+      text: notice,
+    }).catch((cause) => log(`could not update the message: ${cause.message}`, "warn"));
   }
 
   // One refresh timer per chat. A second message in the same chat must not start a
@@ -426,6 +447,28 @@ function createInstance(ctx) {
     });
   }
 
+  // The commands this bot understands, published to Telegram so typing "/" shows
+  // a menu instead of asking the user to remember them. Telegram keeps this
+  // server-side, so it must be sent on every start: a fresh token has no menu,
+  // and a menu that drifts from what the adapter actually parses is worse than
+  // none. The list is fixed here because Sun owns the meaning of each command;
+  // this only describes them.
+  const COMMANDS = [
+    { command: "new", description: "Start a new conversation" },
+    { command: "stop", description: "Stop the current answer" },
+    { command: "models", description: "Choose which bot answers here" },
+  ];
+
+  async function publishCommands() {
+    try {
+      await api("setMyCommands", { commands: COMMANDS });
+    } catch (cause) {
+      // A missing menu is a cosmetic loss; failing to start because Telegram
+      // refused one would turn it into an outage.
+      log(`could not publish the command menu: ${cause.message}`, "warn");
+    }
+  }
+
   async function poll() {
     const me = await identify().catch((cause) => {
       // Mention detection degrades to "answer everything" rather than dropping
@@ -433,6 +476,8 @@ function createInstance(ctx) {
       log(`cannot read the bot identity (${cause.message}); group messages will not be mention-filtered`, "warn");
       return { id: "", username: "", name: "the bot" };
     });
+
+    await publishCommands();
 
     let backoff = IDLE_PAUSE_MS;
     while (!stopped) {
@@ -445,11 +490,11 @@ function createInstance(ctx) {
           // skipped by first draining the backlog.
           offset: offset || undefined,
           timeout: POLL_TIMEOUT_SECONDS,
-          allowed_updates: ["message", "channel_post"],
+          allowed_updates: ["message", "channel_post", "callback_query"],
         }, () => rawApi("getUpdates", {
           offset: offset || undefined,
           timeout: POLL_TIMEOUT_SECONDS,
-          allowed_updates: ["message", "channel_post"],
+          allowed_updates: ["message", "channel_post", "callback_query"],
         }, { signal: activePoll.signal }));
         activePoll = null;
         backoff = IDLE_PAUSE_MS;
@@ -464,10 +509,19 @@ function createInstance(ctx) {
           stopped = true;
           return;
         }
-        const wait = Math.min(cause.retryAfter ? cause.retryAfter * 1000 : backoff, MAX_BACKOFF_MS);
+        // A conflict means another poller briefly overlapped, which is what a
+        // restart looks like from Telegram's side. It resolves on its own within a
+        // second, so escalating the backoff punished the normal case: the bot went
+        // deaf for up to a minute every time Sun restarted. Only a real failure --
+        // a network error, a rate limit -- should grow the wait.
+        const conflict = /Conflict/i.test(cause.message);
+        const wait = Math.min(
+          cause.retryAfter ? cause.retryAfter * 1000 : conflict ? IDLE_PAUSE_MS : backoff,
+          MAX_BACKOFF_MS,
+        );
         log(`getUpdates failed: ${cause.message}; retrying in ${Math.round(wait / 1000)}s`, "warn");
         await sleep(wait);
-        backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
+        if (!conflict) backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
         continue;
       }
 
@@ -530,7 +584,14 @@ function createInstance(ctx) {
         // immediately, and this process can then confirm the old one is gone before
         // start() opens another.
         activePoll?.abort();
-        await Promise.race([running, sleep(2000)]);
+        // Wait for the loop to actually finish, not for a fixed 2 seconds. The
+        // in-flight request is bounded at POLL_TIMEOUT_SECONDS+15, so a 2s wait
+        // returned while the old poll was still open on Telegram's side. The
+        // caller then started a new poller, and the two answered each other with
+        // "Conflict: terminated by other getUpdates request" every few seconds
+        // until one of them happened to win. Aborting closes the socket, so the
+        // loop settles quickly; the timeout is only a backstop.
+        await Promise.race([running.catch(() => {}), sleep((POLL_TIMEOUT_SECONDS + 5) * 1000)]);
         await rawApi("getUpdates", { offset: -1, timeout: 0, limit: 1 }).catch(() => {});
       }
       running = null;
