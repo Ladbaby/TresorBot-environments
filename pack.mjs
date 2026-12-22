@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Packs each input into a release bundle and writes the digest list.
+// Packs each environment into a release bundle and writes the digest list.
 //
 //   node pack.mjs
 //
 // A bundle is one JSON file: {"files": {"environment.json": "...", "environment.mjs": "..."}}.
 // Sun verifies a bundle against its digest before writing anything, so the digest
-// published here is what an operator passes to `tresorbot-sun input install`.
+// published here is what an operator passes to `tresorbot-sun environment install`.
 //
 // The digest scheme must match TresorBot's internal/adapters.SourceDigest:
 // filenames sorted, each entry framed as <len(name)>:<name><len(body)>:<body>.
@@ -45,11 +45,11 @@ function isIgnored(dir) {
   }
 }
 
-/** Reads every file in an input directory, keyed by relative path. */
+/** Reads every file in an environment directory, keyed by relative path. */
 async function collect(dir, prefix = "") {
   const out = {};
   for (const entry of await readdir(dir, { withFileTypes: true })) {
-    // node_modules is an install-time artefact, not part of the input source.
+    // node_modules is an install-time artefact, not part of the environment source.
     if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
     const full = join(dir, entry.name);

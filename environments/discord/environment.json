@@ -1,0 +1,62 @@
+{
+  "name": "discord",
+  "version": "1.0.0",
+  "display_name": "Discord",
+  "description": "Talks to a bot's Discord servers and direct messages. Messages arrive over the gateway as events and the bot's answer goes back to the channel it came from; tools let it send, reply, react and show a typing indicator.",
+  "entry": "environment.mjs",
+  "protocol": 1,
+  "capabilities": [
+    "deliver",
+    "tools"
+  ],
+  "settings": [
+    {
+      "key": "bot_token",
+      "type": "string",
+      "sensitive": true,
+      "required": true,
+      "title": "Bot token",
+      "description": "From the Discord Developer Portal, Bot tab. Enable the Message Content intent there or the bot sees empty messages. Enter env:NAME to read it from Sun's environment instead of storing it."
+    },
+    {
+      "key": "allowed_channels",
+      "type": "string_list",
+      "title": "Answer only these channels or servers",
+      "description": "Channel ids or server (guild) ids that may talk to this bot. Leave empty to accept every channel and server the bot can see; add ids to restrict it."
+    },
+    {
+      "key": "allowed_users",
+      "type": "string_list",
+      "title": "Answer only these users",
+      "description": "User ids that may talk to this bot. Leave empty to accept anyone."
+    },
+    {
+      "key": "require_mention",
+      "type": "bool",
+      "title": "Require an @mention in servers",
+      "description": "In a server channel, ignore messages that neither mention the bot nor reply to it. Direct messages are always answered.",
+      "default": true
+    },
+    {
+      "key": "catch_up",
+      "type": "bool",
+      "title": "Process messages that arrived while stopped",
+      "description": "On startup, resume the previous Discord session so messages sent while Sun was down are replayed. Off means a fresh session each start, which skips them.",
+      "default": true
+    },
+    {
+      "key": "max_message_bytes",
+      "type": "int",
+      "title": "Longest inbound message",
+      "description": "Longer messages are truncated with an explicit marker rather than dropped.",
+      "default": 8192
+    },
+    {
+      "key": "api_base",
+      "type": "string",
+      "title": "Discord API base",
+      "description": "Leave empty for https://discord.com/api/v10. Set it only to route through a proxy or a local test stand-in.",
+      "default": ""
+    }
+  ]
+}

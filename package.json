@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Environment adapter catalogue for TresorBot Sun",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "scripts": {
     "pack": "node pack.mjs",
