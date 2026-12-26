@@ -1,6 +1,6 @@
 {
   "name": "email",
-  "version": "1.0.0",
+  "version": "1.4.0",
   "display_name": "Email",
   "description": "Connects a mailbox over IMAP and SMTP. New mail arrives as events and the bot's answer is emailed back to the sender; tools let it search, read and send messages. Works with an app password or an OAuth2 refresh token.",
   "entry": "environment.mjs",
