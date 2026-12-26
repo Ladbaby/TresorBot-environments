@@ -1,6 +1,6 @@
 {
   "name": "webhook",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "display_name": "Webhook",
   "description": "Turns an HTTP POST into an event, so an external service (GitHub, a form, a script) can start work.",
   "entry": "environment.mjs",
@@ -26,6 +26,7 @@
       "type": "string",
       "title": "Prompt",
       "description": "Text sent to the bot. Supports {body}, {event} and {action} placeholders. Leave empty to send the payload as JSON.",
+      "multiline": true,
       "default": "A webhook arrived:\n{body}"
     },
     {

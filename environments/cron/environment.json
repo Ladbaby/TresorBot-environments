@@ -1,6 +1,6 @@
 {
   "name": "cron",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "display_name": "Schedule",
   "description": "Emits an event on a schedule, so recurring work (a morning brief, a weekly review) arrives the same way a message does. Exposes tools so a bot can inspect its schedule, and \u2014 because schedules are stored as Sun instances \u2014 lets a bot create and delete its own.",
   "entry": "environment.mjs",
@@ -23,7 +23,8 @@
       "type": "string",
       "required": true,
       "title": "Prompt",
-      "description": "What to ask the bot each time the schedule fires."
+      "description": "What to ask the bot each time the schedule fires.",
+      "multiline": true
     },
     {
       "key": "timezone",
