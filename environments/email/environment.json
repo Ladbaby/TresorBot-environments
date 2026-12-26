@@ -1,0 +1,169 @@
+{
+  "name": "email",
+  "version": "1.0.0",
+  "display_name": "Email",
+  "description": "Connects a mailbox over IMAP and SMTP. New mail arrives as events and the bot's answer is emailed back to the sender; tools let it search, read and send messages. Works with an app password or an OAuth2 refresh token.",
+  "entry": "environment.mjs",
+  "protocol": 1,
+  "capabilities": [
+    "deliver",
+    "tools"
+  ],
+  "requires": [
+    "imapflow",
+    "mailparser",
+    "nodemailer"
+  ],
+  "settings": [
+    {
+      "key": "address",
+      "type": "string",
+      "required": true,
+      "title": "Mailbox address",
+      "description": "The full email address of this mailbox, for example bot@example.com. Used as the sender of replies."
+    },
+    {
+      "key": "imap_host",
+      "type": "string",
+      "required": true,
+      "title": "IMAP server",
+      "description": "Hostname of the incoming mail server, for example imap.gmail.com."
+    },
+    {
+      "key": "imap_port",
+      "type": "int",
+      "title": "IMAP port",
+      "description": "Implicit-TLS port unless IMAP encryption is turned off.",
+      "default": 993
+    },
+    {
+      "key": "imap_secure",
+      "type": "bool",
+      "title": "IMAP uses implicit TLS",
+      "description": "On for port 993. Turn off for a server that upgrades with STARTTLS or runs unencrypted on a trusted network.",
+      "default": true
+    },
+    {
+      "key": "smtp_host",
+      "type": "string",
+      "required": true,
+      "title": "SMTP server",
+      "description": "Hostname of the outgoing mail server, for example smtp.gmail.com."
+    },
+    {
+      "key": "smtp_port",
+      "type": "int",
+      "title": "SMTP port",
+      "description": "Implicit-TLS port unless SMTP encryption is turned off.",
+      "default": 465
+    },
+    {
+      "key": "smtp_secure",
+      "type": "bool",
+      "title": "SMTP uses implicit TLS",
+      "description": "On for port 465. Turn off for a server that uses STARTTLS (often port 587) or runs unencrypted on a trusted network.",
+      "default": true
+    },
+    {
+      "key": "username",
+      "type": "string",
+      "title": "Login name",
+      "description": "Leave empty to use the mailbox address."
+    },
+    {
+      "key": "auth",
+      "type": "enum",
+      "values": [
+        "password",
+        "oauth2"
+      ],
+      "title": "Sign-in method",
+      "description": "password uses an app password. oauth2 uses a client id and refresh token, and asks the provider for a fresh access token when needed.",
+      "default": "password"
+    },
+    {
+      "key": "password",
+      "type": "string",
+      "sensitive": true,
+      "title": "Password or app password",
+      "description": "For password sign-in. Enter env:NAME to read it from Sun's environment instead of storing it."
+    },
+    {
+      "key": "oauth_client_id",
+      "type": "string",
+      "title": "OAuth2 client id",
+      "description": "For oauth2 sign-in. The client id of the application registered with the mail provider."
+    },
+    {
+      "key": "oauth_client_secret",
+      "type": "string",
+      "sensitive": true,
+      "title": "OAuth2 client secret",
+      "description": "For oauth2 sign-in, when the provider issues one. Enter env:NAME to read it from Sun's environment instead of storing it."
+    },
+    {
+      "key": "oauth_refresh_token",
+      "type": "string",
+      "sensitive": true,
+      "title": "OAuth2 refresh token",
+      "description": "For oauth2 sign-in. Enter env:NAME to keep it out of the database."
+    },
+    {
+      "key": "oauth_token_url",
+      "type": "string",
+      "title": "OAuth2 token endpoint",
+      "description": "Where the refresh token is exchanged for an access token. Defaults to Google's; Microsoft 365 uses https://login.microsoftonline.com/common/oauth2/v2.0/token.",
+      "default": "https://oauth2.googleapis.com/token"
+    },
+    {
+      "key": "oauth_scope",
+      "type": "string",
+      "title": "OAuth2 scope",
+      "description": "Optional scope sent with the token request. Microsoft 365 needs one, for example https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access. Google ignores it."
+    },
+    {
+      "key": "mailbox",
+      "type": "string",
+      "title": "Mailbox folder",
+      "description": "The folder watched for new mail. Defaults to INBOX.",
+      "default": "INBOX"
+    },
+    {
+      "key": "allowed_senders",
+      "type": "string_list",
+      "title": "Wake only for these senders",
+      "description": "Email addresses, or @domain entries to allow a whole domain. Leave empty to wake for every sender."
+    },
+    {
+      "key": "wake",
+      "type": "bool",
+      "title": "Start the bot when new mail arrives",
+      "description": "Off means the mailbox is never polled: the bot can still search, read and send through its tools, for example from a schedule.",
+      "default": true
+    },
+    {
+      "key": "catch_up",
+      "type": "bool",
+      "title": "Process recent mail when starting for the first time",
+      "description": "On means the newest messages already in the folder are handled once on the first start. Off means only mail that arrives afterwards is processed.",
+      "default": true
+    },
+    {
+      "key": "poll_seconds",
+      "type": "int",
+      "title": "Check for new mail every (seconds)",
+      "description": "How often the folder is checked. Shorter is more responsive and uses more connections.",
+      "default": 60
+    },
+    {
+      "key": "max_message_bytes",
+      "type": "int",
+      "title": "Longest message body",
+      "description": "Message bodies longer than this are cut off with an explicit marker.",
+      "default": 8192
+    }
+  ],
+  "limits": {
+    "max_instances": 8
+  }
+}
